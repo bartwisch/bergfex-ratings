@@ -1,0 +1,38 @@
+{
+  "manifest_version": 3,
+  "name": "Bergfex Ratings",
+  "version": "1.3.0",
+  "description": "Shows ratings on Bergfex ski resort and summer destination overview pages - works on all Bergfex domains",
+  "permissions": [],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.bergfex.at/*",
+        "https://www.bergfex.ch/*",
+        "https://www.bergfex.it/*",
+        "https://www.bergfex.de/*",
+        "https://www.bergfex.si/*",
+        "https://www.bergfex.com/*",
+        "https://www.bergfex.fr/*",
+        "https://www.bergfex.es/*",
+        "https://www.bergfex.pl/*",
+        "https://www.bergfex.nl/*",
+        "https://www.bergfex.be/*",
+        "https://www.bergfex.cz/*",
+        "https://www.bergfex.sk/*",
+        "https://www.bergfex.hr/*",
+        "https://www.bergfex.ro/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "css": [
+        "styles.css"
+      ]
+    }
+  ],
+  "icons": {
+    "48": "icon48.png",
+    "128": "icon128.png"
+  }
+}

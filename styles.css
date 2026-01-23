@@ -1,0 +1,44 @@
+.bergfex-rating-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: linear-gradient(135deg, #ffd700 0%, #ffb300 100%);
+  color: #1a1a1a;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 12px;
+  margin-left: 8px;
+  margin-right: 8px;
+  box-shadow: 0 2px 4px rgba(0,0,0,0.15);
+  white-space: nowrap;
+}
+
+.bergfex-rating-badge::before {
+  content: "★";
+  font-size: 14px;
+}
+
+.bergfex-rating-loading {
+  background: #e0e0e0;
+  color: #666;
+}
+
+.bergfex-rating-loading::before {
+  content: "⏳";
+  animation: pulse 1s infinite;
+}
+
+.bergfex-rating-error {
+  background: #ffcccc;
+  color: #990000;
+}
+
+.bergfex-rating-error::before {
+  content: "⚠";
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
+}
