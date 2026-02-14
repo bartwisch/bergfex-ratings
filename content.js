@@ -10,6 +10,15 @@
     let allResorts = [];
     // Track if we're on a summer page for proper labeling
     let isSummerMode = false;
+    // Cache ratings so dynamic DOM updates can re-render badges instantly
+    const ratingCache = new Map();
+    const pendingRatings = new Map();
+    let listingObserver = null;
+    let syncTimeout = null;
+    let syncInProgress = false;
+    let suppressObserver = false;
+    let emptySyncRetries = 0;
+    const MAX_EMPTY_SYNC_RETRIES = 5;
 
     // Check if we're on an overview page (regional listing) - winter or summer
     // Uses dynamic detection instead of hardcoded region names
@@ -144,6 +153,62 @@
         return badge;
     };
 
+    const getCardsForCurrentPageType = () => {
+        return isSummerMode ? findSummerDestinationCards() : findResortCards();
+    };
+
+    const getRatingFromBadge = (badge) => {
+        if (!badge?.dataset?.rating) return null;
+        const value = parseFloat(badge.dataset.rating);
+        return Number.isFinite(value) ? value : null;
+    };
+
+    const applyResultToBadge = (badge, result) => {
+        if (!badge) return;
+
+        badge.classList.remove('bergfex-rating-loading', 'bergfex-rating-error');
+        badge.style.opacity = '1';
+        badge.removeAttribute('title');
+        delete badge.dataset.rating;
+
+        if (result?.error) {
+            badge.classList.add('bergfex-rating-error');
+            badge.textContent = '?';
+            badge.style.background = '#ef4444';
+            badge.style.color = 'white';
+            return;
+        }
+
+        if (result?.found && Number.isFinite(result.rating)) {
+            const colors = getRatingColor(result.rating);
+            badge.textContent = result.rating.toFixed(1);
+            badge.style.background = colors.bg;
+            badge.style.color = colors.color;
+            badge.dataset.rating = result.rating.toFixed(2);
+            if (result.count > 0) {
+                badge.title = `${result.rating.toFixed(1)} of 5 (${result.count} reviews)`;
+            }
+            return;
+        }
+
+        badge.textContent = '-';
+        badge.style.opacity = '0.5';
+    };
+
+    const getRating = async (slug, url) => {
+        if (ratingCache.has(slug)) return ratingCache.get(slug);
+        if (pendingRatings.has(slug)) return pendingRatings.get(slug);
+
+        const request = fetchRating(url).then((result) => {
+            ratingCache.set(slug, result);
+            pendingRatings.delete(slug);
+            return result;
+        });
+
+        pendingRatings.set(slug, request);
+        return request;
+    };
+
     // Create the filter/sort controls UI
     const createControlsUI = () => {
         const container = document.createElement('div');
@@ -220,6 +285,18 @@
 
         if (!sortSelect || !filterSelect) return;
 
+        const resortCards = getCardsForCurrentPageType();
+        allResorts = resortCards.map(({ element, slug }) => {
+            const card = element.closest('a.js-track') || element;
+            const badge = card.querySelector('.bergfex-rating-badge');
+            const cached = ratingCache.get(slug);
+            const rating = (cached?.found && Number.isFinite(cached.rating))
+                ? cached.rating
+                : getRatingFromBadge(badge);
+
+            return { slug, rating, badge, card };
+        });
+
         const sortValue = sortSelect.value;
         const minRating = parseFloat(filterSelect.value);
 
@@ -227,42 +304,50 @@
         const resortContainer = allResorts[0]?.card?.parentElement;
         if (!resortContainer) return;
 
-        // Filter resorts
-        let visibleCount = 0;
-        allResorts.forEach(resort => {
-            const meetsFilter = resort.rating === null || resort.rating >= minRating;
-            resort.card.style.display = meetsFilter ? '' : 'none';
-            if (meetsFilter) visibleCount++;
-        });
+        suppressObserver = true;
+        try {
+            // Filter resorts
+            let visibleCount = 0;
+            allResorts.forEach(resort => {
+                const meetsFilter = resort.rating === null || resort.rating >= minRating;
+                resort.card.style.display = meetsFilter ? '' : 'none';
+                if (meetsFilter) visibleCount++;
+            });
 
-        // Sort if needed
-        if (sortValue !== 'default') {
-            const sortedResorts = [...allResorts]
-                .filter(r => r.card.style.display !== 'none')
-                .sort((a, b) => {
-                    const ratingA = a.rating ?? -1;
-                    const ratingB = b.rating ?? -1;
-                    return sortValue === 'rating-desc' ? ratingB - ratingA : ratingA - ratingB;
+            // Sort if needed
+            if (sortValue !== 'default') {
+                const sortedResorts = [...allResorts]
+                    .filter(r => r.card.style.display !== 'none')
+                    .sort((a, b) => {
+                        const ratingA = a.rating ?? -1;
+                        const ratingB = b.rating ?? -1;
+                        return sortValue === 'rating-desc' ? ratingB - ratingA : ratingA - ratingB;
+                    });
+
+                sortedResorts.forEach(resort => {
+                    resortContainer.appendChild(resort.card);
                 });
 
-            sortedResorts.forEach(resort => {
-                resortContainer.appendChild(resort.card);
-            });
+                // Move hidden ones to the end
+                allResorts.filter(r => r.card.style.display === 'none').forEach(resort => {
+                    resortContainer.appendChild(resort.card);
+                });
+            }
 
-            // Move hidden ones to the end
-            allResorts.filter(r => r.card.style.display === 'none').forEach(resort => {
-                resortContainer.appendChild(resort.card);
-            });
-        }
+            // Update stats
+            if (statsDiv) {
+                const validRatings = allResorts.filter(r => r.rating !== null);
+                const avgRating = validRatings.length > 0
+                    ? (validRatings.reduce((sum, r) => sum + r.rating, 0) / validRatings.length).toFixed(1)
+                    : '-';
 
-        // Update stats
-        if (statsDiv) {
-            const avgRating = allResorts
-                .filter(r => r.rating !== null)
-                .reduce((sum, r) => sum + r.rating, 0) / allResorts.filter(r => r.rating !== null).length;
-
-            const label = isSummerMode ? 'destinations' : 'ski resorts';
-            statsDiv.textContent = `${visibleCount}/${allResorts.length} ${label} | Ø ${avgRating.toFixed(1)}`;
+                const label = isSummerMode ? 'destinations' : 'ski resorts';
+                statsDiv.textContent = `${visibleCount}/${allResorts.length} ${label} | Ø ${avgRating}`;
+            }
+        } finally {
+            setTimeout(() => {
+                suppressObserver = false;
+            }, 0);
         }
     };
 
@@ -412,6 +497,119 @@
         return null;
     };
 
+    const insertControlsIfNeeded = (resortCards) => {
+        if (document.getElementById('bergfex-rating-controls')) return;
+
+        const firstCard = resortCards[0]?.element;
+        if (!firstCard) return;
+
+        const cardContainer = firstCard.closest('div[class*="tw-grid"]') || firstCard.parentElement;
+        if (!cardContainer?.parentElement) return;
+
+        const controls = createControlsUI();
+        cardContainer.parentElement.insertBefore(controls, cardContainer);
+        document.getElementById('bergfex-sort').addEventListener('change', applySortAndFilter);
+        document.getElementById('bergfex-filter').addEventListener('change', applySortAndFilter);
+    };
+
+    const renderBadgeForCard = async (cardData, index, throttleFetches = false) => {
+        const { element, slug, url } = cardData;
+
+        if (element.querySelector('.bergfex-rating-badge')) return;
+
+        const insertPoint = findBadgeInsertPoint(element);
+        if (!insertPoint) return;
+
+        const badge = createBadge(null, 0, true);
+        try {
+            if (insertPoint.type === 'span') {
+                insertPoint.element.parentElement.insertBefore(badge, insertPoint.element.nextSibling);
+            } else {
+                element.appendChild(badge);
+            }
+        } catch (e) {
+            return;
+        }
+
+        if (throttleFetches && index > 0) {
+            await new Promise(r => setTimeout(r, 80));
+        }
+
+        const result = await getRating(slug, url);
+        applyResultToBadge(badge, result);
+    };
+
+    const syncListing = async (throttleFetches = false) => {
+        if (syncInProgress) return;
+        syncInProgress = true;
+
+        try {
+            const resortCards = getCardsForCurrentPageType();
+            if (resortCards.length === 0) {
+                if (emptySyncRetries < MAX_EMPTY_SYNC_RETRIES) {
+                    emptySyncRetries += 1;
+                    scheduleSync(400 + emptySyncRetries * 250);
+                }
+                return;
+            }
+            emptySyncRetries = 0;
+
+            insertControlsIfNeeded(resortCards);
+
+            for (let i = 0; i < resortCards.length; i++) {
+                await renderBadgeForCard(resortCards[i], i, throttleFetches);
+            }
+
+            applySortAndFilter();
+        } finally {
+            syncInProgress = false;
+        }
+    };
+
+    const scheduleSync = (delay = 300) => {
+        if (syncTimeout) clearTimeout(syncTimeout);
+        syncTimeout = setTimeout(() => {
+            syncListing(false);
+        }, delay);
+    };
+
+    const observeListingChanges = () => {
+        if (listingObserver) return;
+
+        listingObserver = new MutationObserver((mutations) => {
+            if (suppressObserver || syncInProgress) return;
+
+            const hasRelevantMutation = mutations.some(
+                mutation => {
+                    if (mutation.type === 'childList') {
+                        return mutation.addedNodes.length > 0 || mutation.removedNodes.length > 0;
+                    }
+
+                    if (mutation.type === 'attributes') {
+                        const target = mutation.target;
+                        if (!(target instanceof Element)) return false;
+                        return target.matches('a.js-track, main, section, [class*="tw-grid"], [class*="filter"]') ||
+                            !!target.closest('a.js-track') ||
+                            !!target.querySelector?.('a.js-track');
+                    }
+
+                    return false;
+                }
+            );
+
+            if (hasRelevantMutation) {
+                scheduleSync();
+            }
+        });
+
+        listingObserver.observe(document.documentElement, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['class', 'style', 'hidden', 'aria-hidden']
+        });
+    };
+
     // Main function
     const main = async () => {
         if (!isOverviewPage()) {
@@ -422,93 +620,8 @@
 
         // Determine page type and find appropriate cards
         isSummerMode = isRegionalSummerPage();
-        let resortCards;
-
-        if (isSummerMode) {
-            resortCards = findSummerDestinationCards();
-        } else {
-            resortCards = findResortCards();
-        }
-
-        if (resortCards.length === 0) return;
-
-        // Insert controls UI
-        const firstCard = resortCards[0].element;
-        const cardContainer = firstCard.closest('div[class*="tw-grid"]') || firstCard.parentElement;
-        if (cardContainer) {
-            const controls = createControlsUI();
-            cardContainer.parentElement.insertBefore(controls, cardContainer);
-
-            // Add event listeners
-            document.getElementById('bergfex-sort').addEventListener('change', applySortAndFilter);
-            document.getElementById('bergfex-filter').addEventListener('change', applySortAndFilter);
-        }
-
-        // Fetch ratings and add badges
-        for (let i = 0; i < resortCards.length; i++) {
-            const { element, url, slug } = resortCards[i];
-
-            const insertPoint = findBadgeInsertPoint(element);
-            if (!insertPoint) continue;
-
-            const badge = createBadge(null, 0, true);
-
-            try {
-                if (insertPoint.type === 'span') {
-                    // Insert after the span element
-                    insertPoint.element.parentElement.insertBefore(badge, insertPoint.element.nextSibling);
-                } else {
-                    // Append directly to the link element (for tag-style links)
-                    element.appendChild(badge);
-                }
-            } catch (e) {
-                continue;
-            }
-
-            if (i > 0) {
-                await new Promise(r => setTimeout(r, 80));
-            }
-
-            const result = await fetchRating(url);
-
-            // Update badge with color coding
-            badge.classList.remove('bergfex-rating-loading');
-            let ratingValue = null;
-
-            if (result.error) {
-                badge.classList.add('bergfex-rating-error');
-                badge.textContent = '?';
-                badge.style.background = '#ef4444';
-            } else if (result.found) {
-                ratingValue = result.rating;
-                const colors = getRatingColor(ratingValue);
-                badge.textContent = ratingValue.toFixed(1);
-                badge.style.background = colors.bg;
-                badge.style.color = colors.color;
-                badge.dataset.rating = ratingValue.toFixed(2);
-                badge.title = `${ratingValue.toFixed(1)} of 5 (${result.count} reviews)`;
-            } else {
-                badge.textContent = '-';
-                badge.style.opacity = '0.5';
-            }
-
-            // Store resort data for sorting/filtering
-            allResorts.push({
-                slug,
-                rating: ratingValue,
-                badge,
-                card: element.closest('a.js-track') || element
-            });
-        }
-
-        // Update stats
-        const statsDiv = document.getElementById('bergfex-stats');
-        if (statsDiv && allResorts.length > 0) {
-            const validRatings = allResorts.filter(r => r.rating !== null);
-            const avgRating = validRatings.reduce((sum, r) => sum + r.rating, 0) / validRatings.length;
-            const label = isSummerMode ? 'destinations' : 'ski resorts';
-            statsDiv.textContent = `${allResorts.length} ${label} | Ø ${avgRating.toFixed(1)}`;
-        }
+        await syncListing(true);
+        observeListingChanges();
     };
 
     if (document.readyState === 'loading') {
